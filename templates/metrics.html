@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="AirScope — Session metrics dashboard: gesture accuracy, false-trigger rates, latency analysis, and cursor jitter comparison.">
+    <title>AirScope — Metrics Dashboard</title>
+    <link rel="stylesheet" href="/static/css/style.css">
+    <!-- Chart.js for data visualisation -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+    <style>
+        /* Override body to allow scrolling on the metrics page */
+        body { overflow-y: auto; }
+    </style>
+</head>
+<body>
+
+<div class="metrics-page">
+
+    <!-- Header -->
+    <div class="metrics-header">
+        <div>
+            <div class="metrics-title">Session Metrics</div>
+            <p style="color:var(--text-secondary);font-size:0.9rem;margin-top:8px;font-weight:500;">
+                Gesture accuracy, false triggers, latency, and cursor jitter analysis.
+            </p>
+        </div>
+        <div style="display:flex;gap:12px;">
+            <a href="/" class="header-btn">← Back to Viewer</a>
+            <button class="header-btn" id="btn-refresh" title="Refresh metrics">Refresh</button>
+            <button class="header-btn" id="btn-clear" title="Clear session data" style="color:var(--accent-rose);">Clear Data</button>
+        </div>
+    </div>
+
+    <!-- KPI Cards (Bento Box Layout) -->
+    <div class="metrics-grid" id="kpi-grid">
+        <div class="metric-card">
+            <div class="metric-card-label">Total Events</div>
+            <div class="metric-card-value" id="kpi-total">—</div>
+            <div class="metric-card-sub">Recorded in session</div>
+        </div>
+        <div class="metric-card">
+            <div class="metric-card-label">False Triggers</div>
+            <div class="metric-card-value" id="kpi-false">—</div>
+            <div class="metric-card-sub" id="kpi-false-rate">—</div>
+        </div>
+        <div class="metric-card">
+            <div class="metric-card-label">Avg Latency</div>
+            <div class="metric-card-value" id="kpi-latency">—</div>
+            <div class="metric-card-sub">Milliseconds (ms)</div>
+        </div>
+        <div class="metric-card">
+            <div class="metric-card-label">Gesture Types Tracked</div>
+            <div class="metric-card-value" id="kpi-types">—</div>
+            <div class="metric-card-sub">Unique commands</div>
+        </div>
+    </div>
+
+    <!-- Charts row 1: Accuracy per gesture + Latency distribution -->
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:24px;margin-bottom:24px;">
+        <div class="chart-container">
+            <div class="chart-title">Command Accuracy per Gesture Type</div>
+            <div class="chart-canvas-wrapper">
+                <canvas id="chart-accuracy"></canvas>
+            </div>
+        </div>
+        <div class="chart-container">
+            <div class="chart-title">Latency Distribution (ms)</div>
+            <div class="chart-canvas-wrapper">
+                <canvas id="chart-latency"></canvas>
+            </div>
+        </div>
+    </div>
+
+    <!-- Chart row 2: Cursor jitter comparison -->
+    <div class="chart-container">
+        <div class="chart-title">Cursor Jitter — Raw Fingertip vs. EMA-Smoothed Path</div>
+        <div class="chart-canvas-wrapper" style="height:400px;">
+            <canvas id="chart-jitter"></canvas>
+        </div>
+    </div>
+
+    <!-- No-data state -->
+    <div id="no-data-msg" style="display:none; text-align:center; padding:80px 20px; color:var(--text-muted);">
+        <div style="font-size:3rem;margin-bottom:16px;">📭</div>
+        <div style="font-size:1.2rem;font-weight:700;color:var(--text-primary);margin-bottom:8px;letter-spacing:-0.02em;">No session data yet</div>
+        <div style="font-size:0.9rem;">Use the image viewer with gesture or voice controls to generate event data.</div>
+    </div>
+
+</div>
+
+<script>
+(function() {
+    'use strict';
+
+    // ----- Chart instances (so we can destroy on re-render) -----
+    let chartAccuracy = null;
+    let chartLatency  = null;
+    let chartJitter   = null;
+
+    // ----- Chart.js defaults for Light Theme / Bento Box Aesthetic -----
+    Chart.defaults.color = '#52525b'; // Secondary text (charcoal)
+    Chart.defaults.borderColor = 'rgba(0, 0, 0, 0.06)'; // Subtle border for grid lines
+    Chart.defaults.font.family = "'Inter', system-ui, sans-serif";
+    Chart.defaults.font.weight = '500';
+
+    // ================================================================
+    //  FETCH & RENDER
+    // ================================================================
+    async function fetchMetrics() {
+        try {
+            const res = await fetch('/api/metrics');
+            const data = await res.json();
+            render(data);
+        } catch (err) {
+            console.error('Failed to load metrics:', err);
+        }
+    }
+
+    function render(data) {
+        const noData = document.getElementById('no-data-msg');
+        if (data.total_events === 0) {
+            noData.style.display = 'block';
+            return;
+        }
+        noData.style.display = 'none';
+
+        // KPIs
+        document.getElementById('kpi-total').textContent = data.total_events;
+        document.getElementById('kpi-false').textContent = data.false_triggers;
+        const falseRate = data.total_events
+            ? ((data.false_triggers / data.total_events) * 100).toFixed(1) + '%'
+            : '0%';
+        document.getElementById('kpi-false-rate').textContent = `${falseRate} of total events`;
+        document.getElementById('kpi-latency').textContent =
+            data.avg_latency_ms > 0 ? data.avg_latency_ms.toFixed(1) : '—';
+        document.getElementById('kpi-types').textContent =
+            Object.keys(data.accuracy).length || '—';
+
+        // ----- Accuracy bar chart -----
+        const gestureNames = Object.keys(data.accuracy);
+        const rates = gestureNames.map(g => (data.accuracy[g].rate * 100).toFixed(1));
+        const attempts = gestureNames.map(g => data.accuracy[g].attempts);
+
+        if (chartAccuracy) chartAccuracy.destroy();
+        chartAccuracy = new Chart(document.getElementById('chart-accuracy'), {
+            type: 'bar',
+            data: {
+                labels: gestureNames,
+                datasets: [{
+                    label: 'Accuracy %',
+                    data: rates,
+                    backgroundColor: '#000000', // Pure black for stark contrast
+                    borderColor: '#000000',
+                    borderWidth: 1,
+                    borderRadius: 8,
+                }, {
+                    label: 'Attempts',
+                    data: attempts,
+                    backgroundColor: '#e4e4e7', // Light grey to fade back
+                    borderColor: '#d4d4d8',
+                    borderWidth: 1,
+                    borderRadius: 8,
+                }]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: { legend: { position: 'top', labels: { usePointStyle: true, boxWidth: 8 } } },
+                scales: {
+                    y: { beginAtZero: true },
+                    x: { grid: { display: false } }
+                }
+            }
+        });
+
+        // ----- Latency line chart -----
+        if (chartLatency) chartLatency.destroy();
+        if (data.latencies.length > 0) {
+            chartLatency = new Chart(document.getElementById('chart-latency'), {
+                type: 'line',
+                data: {
+                    labels: data.latencies.map((_, i) => i + 1),
+                    datasets: [{
+                        label: 'Latency (ms)',
+                        data: data.latencies,
+                        borderColor: '#000000',
+                        backgroundColor: 'rgba(0, 0, 0, 0.04)',
+                        fill: true,
+                        tension: 0.3,
+                        pointRadius: 2,
+                        pointBackgroundColor: '#ffffff',
+                        borderWidth: 2,
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    plugins: { legend: { display: false } },
+                    scales: {
+                        y: { beginAtZero: true, title: { display: true, text: 'ms', font: {weight: '600'} } },
+                        x: { title: { display: true, text: 'Event #', font: {weight: '600'} }, grid: { display: false } }
+                    }
+                }
+            });
+        }
+
+        // ----- Jitter scatter chart -----
+        if (chartJitter) chartJitter.destroy();
+        if (data.raw_path.length > 0 || data.smoothed_path.length > 0) {
+            chartJitter = new Chart(document.getElementById('chart-jitter'), {
+                type: 'scatter',
+                data: {
+                    datasets: [
+                        {
+                            label: 'Raw Fingertip',
+                            data: data.raw_path,
+                            backgroundColor: '#e11d48', // Accent rose for raw errors
+                            borderColor: '#e11d48',
+                            pointRadius: 3,
+                            showLine: true,
+                            borderWidth: 1.5,
+                            fill: false,
+                            borderDash: [4, 4]
+                        },
+                        {
+                            label: 'EMA-Smoothed',
+                            data: data.smoothed_path,
+                            backgroundColor: '#000000', // Pure black for smoothed correct path
+                            borderColor: '#000000',
+                            pointRadius: 3,
+                            showLine: true,
+                            borderWidth: 2,
+                            fill: false,
+                        },
+                    ]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    plugins: { legend: { position: 'top', labels: { usePointStyle: true, boxWidth: 8 } } },
+                    scales: {
+                        x: { title: { display: true, text: 'X (px)', font: {weight: '600'} } },
+                        y: { title: { display: true, text: 'Y (px)', font: {weight: '600'} }, reverse: true },
+                    }
+                }
+            });
+        }
+    }
+
+    // ================================================================
+    //  BUTTONS
+    // ================================================================
+    document.getElementById('btn-refresh').addEventListener('click', fetchMetrics);
+
+    document.getElementById('btn-clear').addEventListener('click', async () => {
+        if (!confirm('Clear all session log data? This cannot be undone.')) return;
+        await fetch('/api/log', { method: 'DELETE' });
+        fetchMetrics();
+    });
+
+    // ================================================================
+    //  INIT
+    // ================================================================
+    fetchMetrics();
+})();
+</script>
+
+</body>
+</html>

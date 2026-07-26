@@ -1,0 +1,485 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="AirScope — Touchless, gesture-and-voice-controlled medical image viewer for sterile surgical environments.">
+    <title>AirScope — Medical Image Viewer</title>
+    <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+
+<div class="app-container" id="app">
+
+    <!-- ================================================================
+         HEADER
+         ================================================================ -->
+    <header class="app-header">
+        <div class="app-logo">
+            <img src="/static/images/as_logo.png" alt="AirScope Logo" style="height: 32px; width: auto;">
+            <div>
+                <div class="app-logo-text">AirScope</div>
+                <div class="app-logo-sub">Touchless Medical Viewer</div>
+            </div>
+        </div>
+
+        <div class="header-right">
+            <!-- Control-mode status indicator -->
+            <div class="status-badge inactive" id="status-badge">
+                <span class="dot"></span>
+                <span id="status-label">INACTIVE</span>
+            </div>
+
+            <!-- Voice listening indicator -->
+            <div class="status-badge inactive" id="voice-badge" style="display:none;">
+                <span class="dot"></span>
+                <span>VOICE</span>
+            </div>
+
+            <!-- Webcam toggle (Step 2+) -->
+            <button class="header-btn" id="btn-toggle-camera" title="Toggle webcam feed">
+                Camera
+            </button>
+
+            <!-- Metrics link -->
+            <a href="/metrics" class="header-btn" title="Session metrics dashboard">
+                Metrics
+            </a>
+        </div>
+    </header>
+
+    <!-- ================================================================
+         MAIN CONTENT
+         ================================================================ -->
+    <div class="main-content">
+
+        <!-- ============================================================
+             SIDEBAR — Patient list
+             ============================================================ -->
+        <aside class="sidebar" id="sidebar">
+            <div class="sidebar-header">
+                <div class="sidebar-title">Patient Studies</div>
+                <input type="text" class="sidebar-search" id="patient-search"
+                       placeholder="Search patients…" autocomplete="off">
+            </div>
+            <div class="patient-list" id="patient-list">
+                <!-- Populated by JS -->
+                <div class="viewer-empty fade-in" id="patient-loading">
+                    <div class="skeleton" style="width:100%;height:54px;margin-bottom:8px;"></div>
+                    <div class="skeleton" style="width:100%;height:54px;margin-bottom:8px;"></div>
+                    <div class="skeleton" style="width:100%;height:54px;margin-bottom:8px;"></div>
+                    <div class="skeleton" style="width:100%;height:54px;"></div>
+                </div>
+            </div>
+        </aside>
+
+        <!-- ============================================================
+             VIEWER AREA
+             ============================================================ -->
+        <section class="viewer-area" id="viewer-area">
+            <!-- Toolbar -->
+            <div class="viewer-toolbar">
+                <div class="toolbar-group">
+                    <button class="tool-btn" id="btn-prev" title="Previous image">◀</button>
+                    <button class="tool-btn" id="btn-next" title="Next image">▶</button>
+                    <div class="toolbar-divider"></div>
+                    <span class="toolbar-label" id="image-counter">— / —</span>
+                </div>
+                <div class="toolbar-group">
+                    <button class="tool-btn" id="btn-zoom-in" title="Zoom in">🔍+</button>
+                    <button class="tool-btn" id="btn-zoom-out" title="Zoom out">🔍−</button>
+                    <button class="tool-btn" id="btn-zoom-mode" title="Toggle Gesture Zoom Mode (Z)" style="font-weight:bold; width: auto; padding: 0 8px; color: var(--accent-teal);">Zoom: ON</button>
+                    <div class="divider"></div>
+                    <button class="tool-btn" id="btn-reset" title="Reset view">↺</button>
+                    <div class="toolbar-divider"></div>
+                    <button class="tool-btn" id="btn-fit" title="Fit to screen">⊡</button>
+                </div>
+            </div>
+
+            <!-- Image display -->
+            <div class="viewer-canvas-container" id="viewer-canvas">
+
+                <!-- Empty state (shown when no image selected) -->
+                <div class="viewer-empty fade-in" id="viewer-empty">
+                    <div class="viewer-empty-icon"></div>
+                    <div class="viewer-empty-title">Select a patient study</div>
+                    <div class="viewer-empty-text">
+                        Choose a patient from the sidebar to load their medical images into the viewer.
+                        Use gesture controls or click/touch to navigate.
+                    </div>
+                </div>
+
+                <!-- Image wrapper (hidden until image loaded) -->
+                <div class="viewer-image-wrapper" id="image-wrapper" style="display:none;">
+                    <img class="viewer-image" id="viewer-image" alt="Medical image"
+                         draggable="false">
+                </div>
+
+                <!-- Info overlay -->
+                <div class="image-info-overlay" id="image-info" style="display:none;">
+                    Patient: <span id="info-patient">—</span><br>
+                    Modality: <span id="info-modality">—</span><br>
+                    Image: <span id="info-image">—</span>
+                </div>
+
+                <!-- Zoom indicator -->
+                <div class="zoom-indicator" id="zoom-indicator" style="display:none;">
+                    100%
+                </div>
+            </div>
+        </section>
+
+    </div><!-- /main-content -->
+
+</div><!-- /app-container -->
+
+<!-- Gesture cursor (controlled by hand_tracking.js in later steps) -->
+<div id="gesture-cursor"></div>
+
+<!-- Voice feedback toast -->
+<div class="voice-toast" id="voice-toast">
+    <span class="voice-icon"></span>
+    <span id="voice-toast-text">Listening…</span>
+</div>
+
+<!-- Toast notifications container -->
+<div class="toast-container" id="toast-container"></div>
+
+<!-- Video debug PiP (camera feed, hidden by default) -->
+<div class="video-debug-container hidden" id="video-debug">
+    <div class="video-debug-header">
+        <span><span class="live-dot"></span> Camera Feed</span>
+        <button class="tool-btn" id="btn-close-debug" style="width:24px;height:24px;font-size:0.7rem;">✕</button>
+    </div>
+    <div style="position:relative;">
+        <video id="debug-video" autoplay playsinline muted></video>
+        <canvas id="debug-canvas"></canvas>
+    </div>
+</div>
+
+<!-- ====================================================================
+     SCRIPTS
+     ==================================================================== -->
+<script>
+/**
+ * AirScope — Image Viewer Controller (Step 1)
+ * ============================================
+ * Handles: image loading, patient list, pan/zoom via mouse, prev/next,
+ * and basic toolbar interactions. Gesture & voice integration added later.
+ */
+
+(function() {
+    'use strict';
+
+    // ----- State -----
+    const state = {
+        patients: [],
+        currentPatientIndex: -1,
+        currentImageIndex: 0,
+        zoom: 1,
+        panX: 0,
+        panY: 0,
+        isDragging: false,
+        dragStartX: 0,
+        dragStartY: 0,
+        lastPanX: 0,
+        lastPanY: 0,
+    };
+
+    // ----- DOM refs -----
+    const dom = {
+        patientList:    document.getElementById('patient-list'),
+        patientLoading: document.getElementById('patient-loading'),
+        patientSearch:  document.getElementById('patient-search'),
+        viewerEmpty:    document.getElementById('viewer-empty'),
+        imageWrapper:   document.getElementById('image-wrapper'),
+        viewerImage:    document.getElementById('viewer-image'),
+        imageCounter:   document.getElementById('image-counter'),
+        imageInfo:      document.getElementById('info-image'),
+        infoPatient:    document.getElementById('info-patient'),
+        infoModality:   document.getElementById('info-modality'),
+        infoImage:      document.getElementById('info-image'),
+        zoomIndicator:  document.getElementById('zoom-indicator'),
+        viewerCanvas:   document.getElementById('viewer-canvas'),
+        toastContainer: document.getElementById('toast-container'),
+        btnPrev:        document.getElementById('btn-prev'),
+        btnNext:        document.getElementById('btn-next'),
+        btnZoomIn:      document.getElementById('btn-zoom-in'),
+        btnZoomOut:     document.getElementById('btn-zoom-out'),
+        btnZoomMode:    document.getElementById('btn-zoom-mode'),
+        btnReset:       document.getElementById('btn-reset'),
+        btnFit:         document.getElementById('btn-fit'),
+        btnCamera:      document.getElementById('btn-toggle-camera'),
+        videoDebug:     document.getElementById('video-debug'),
+        btnCloseDebug:  document.getElementById('btn-close-debug'),
+    };
+
+    // ================================================================
+    //  TOAST NOTIFICATIONS
+    // ================================================================
+    function showToast(message, type = 'info', duration = 3000) {
+        const toast = document.createElement('div');
+        toast.className = `toast toast-${type}`;
+        toast.textContent = message;
+        dom.toastContainer.appendChild(toast);
+        setTimeout(() => {
+            toast.style.animation = 'toast-out 0.3s ease forwards';
+            setTimeout(() => toast.remove(), 300);
+        }, duration);
+    }
+
+    // ================================================================
+    //  PATIENT LIST
+    // ================================================================
+    async function loadPatients() {
+        try {
+            const res = await fetch('/api/images');
+            state.patients = await res.json();
+            renderPatientList(state.patients);
+        } catch (err) {
+            console.error('Failed to load patients:', err);
+            showToast('Failed to load patient list', 'error');
+        }
+    }
+
+    function renderPatientList(patients) {
+        dom.patientLoading.style.display = 'none';
+        if (patients.length === 0) {
+            dom.patientList.innerHTML = '<div class="viewer-empty"><div class="viewer-empty-text">No patients found.</div></div>';
+            return;
+        }
+
+        // Clear and rebuild
+        dom.patientList.querySelectorAll('.patient-card').forEach(c => c.remove());
+
+        patients.forEach((p, idx) => {
+            const card = document.createElement('div');
+            card.className = 'patient-card fade-in';
+            card.dataset.index = idx;
+            card.style.animationDelay = `${idx * 60}ms`;
+
+            // Determine modality class
+            const mod = p.modality.toLowerCase().replace('-', '');
+            const modClass = mod === 'x-ray' || mod === 'xray' ? 'xray' : mod;
+
+            card.innerHTML = `
+                <div class="patient-card-name">${p.name}</div>
+                <div class="patient-card-meta">
+                    <span class="modality-tag ${modClass}">${p.modality}</span>
+                    <span>${p.images.length} image${p.images.length > 1 ? 's' : ''}</span>
+                </div>
+            `;
+
+            card.addEventListener('click', () => selectPatient(idx));
+            dom.patientList.appendChild(card);
+        });
+    }
+
+    // ----- Search / filter -----
+    dom.patientSearch.addEventListener('input', (e) => {
+        const q = e.target.value.toLowerCase();
+        const filtered = state.patients.filter(p =>
+            p.name.toLowerCase().includes(q) ||
+            p.modality.toLowerCase().includes(q)
+        );
+        renderPatientList(filtered);
+    });
+
+    // ================================================================
+    //  SELECT PATIENT / LOAD IMAGE
+    // ================================================================
+    function selectPatient(idx) {
+        state.currentPatientIndex = idx;
+        state.currentImageIndex = 0;
+        resetView();
+
+        // Highlight active card
+        dom.patientList.querySelectorAll('.patient-card').forEach(c =>
+            c.classList.toggle('active', parseInt(c.dataset.index) === idx)
+        );
+
+        loadImage();
+        showToast(`Loaded: ${state.patients[idx].name}`, 'success');
+    }
+
+    function loadImage() {
+        const p = state.patients[state.currentPatientIndex];
+        if (!p || !p.images.length) return;
+
+        const filename = p.images[state.currentImageIndex];
+        const src = `/images/${filename}`;
+
+        dom.viewerEmpty.style.display = 'none';
+        dom.imageWrapper.style.display = 'block';
+        dom.imageInfo.style.display = 'block';
+        dom.zoomIndicator.style.display = 'block';
+
+        dom.viewerImage.classList.add('loading');
+        dom.viewerImage.onload = () => {
+            dom.viewerImage.classList.remove('loading');
+        };
+        dom.viewerImage.src = src;
+
+        // Update info
+        dom.infoPatient.textContent = p.name;
+        dom.infoModality.textContent = p.modality;
+        dom.infoImage.textContent = filename;
+        dom.imageCounter.textContent = `${state.currentImageIndex + 1} / ${p.images.length}`;
+
+        updateTransform();
+    }
+
+    // ================================================================
+    //  NAVIGATION (prev/next within a patient's image stack)
+    // ================================================================
+    function prevImage() {
+        if (state.currentPatientIndex < 0) return;
+        const p = state.patients[state.currentPatientIndex];
+        state.currentImageIndex = (state.currentImageIndex - 1 + p.images.length) % p.images.length;
+        loadImage();
+    }
+
+    function nextImage() {
+        if (state.currentPatientIndex < 0) return;
+        const p = state.patients[state.currentPatientIndex];
+        state.currentImageIndex = (state.currentImageIndex + 1) % p.images.length;
+        loadImage();
+    }
+
+    /**
+     * nextPatient - advance to the next patient set.
+     * Called by voice command "computer, next patient".
+     */
+    function nextPatient() {
+        if (state.patients.length === 0) return;
+        const nextIdx = (state.currentPatientIndex + 1) % state.patients.length;
+        selectPatient(nextIdx);
+    }
+
+    // Expose to global for voice/gesture hooks
+    window.airscope = window.airscope || {};
+    window.airscope.nextImage = nextImage;
+    window.airscope.prevImage = prevImage;
+    window.airscope.nextPatient = nextPatient;
+    window.airscope.resetView = resetView;
+    window.airscope.showToast = showToast;
+    window.airscope.getState = () => state;
+
+    // ----- Zoom Mode Toggle -----
+    let zoomMode = true;
+    function toggleZoomMode() {
+        zoomMode = !zoomMode;
+        if (dom.btnZoomMode) {
+            dom.btnZoomMode.textContent = `Zoom: ${zoomMode ? 'ON' : 'OFF'}`;
+            dom.btnZoomMode.style.color = zoomMode ? 'var(--accent-teal)' : 'inherit';
+        }
+        showToast(`Gesture Zoom: ${zoomMode ? 'ON' : 'OFF'}`, 'info');
+    }
+    window.airscope.isZoomMode = () => zoomMode;
+    window.airscope.toggleZoomMode = toggleZoomMode;
+
+    // ================================================================
+    //  ZOOM & PAN
+    // ================================================================
+    function setZoom(newZoom) {
+        state.zoom = Math.max(0.1, Math.min(newZoom, 10));
+        updateTransform();
+    }
+
+    function resetView() {
+        state.zoom = 1;
+        state.panX = 0;
+        state.panY = 0;
+        updateTransform();
+    }
+
+    function updateTransform() {
+        if (dom.imageWrapper) {
+            dom.imageWrapper.style.transform =
+                `translate(${state.panX}px, ${state.panY}px) scale(${state.zoom})`;
+        }
+        if (dom.zoomIndicator) {
+            dom.zoomIndicator.textContent = `${Math.round(state.zoom * 100)}%`;
+        }
+    }
+
+    // Expose zoom for gesture integration
+    window.airscope.setZoom = setZoom;
+    window.airscope.getZoom = () => state.zoom;
+    window.airscope.setPan = (x, y) => { state.panX = x; state.panY = y; updateTransform(); };
+    window.airscope.getPan = () => ({ x: state.panX, y: state.panY });
+
+    // ----- Mouse-driven pan/zoom (fallback / testing) -----
+    dom.viewerCanvas.addEventListener('mousedown', (e) => {
+        if (state.currentPatientIndex < 0) return;
+        state.isDragging = true;
+        state.dragStartX = e.clientX;
+        state.dragStartY = e.clientY;
+        state.lastPanX = state.panX;
+        state.lastPanY = state.panY;
+        dom.imageWrapper.classList.add('dragging');
+    });
+
+    document.addEventListener('mousemove', (e) => {
+        if (!state.isDragging) return;
+        state.panX = state.lastPanX + (e.clientX - state.dragStartX);
+        state.panY = state.lastPanY + (e.clientY - state.dragStartY);
+        updateTransform();
+    });
+
+    document.addEventListener('mouseup', () => {
+        state.isDragging = false;
+        dom.imageWrapper.classList.remove('dragging');
+    });
+
+    dom.viewerCanvas.addEventListener('wheel', (e) => {
+        e.preventDefault();
+        const delta = e.deltaY > 0 ? -0.08 : 0.08;
+        setZoom(state.zoom + delta);
+    }, { passive: false });
+
+    // ----- Toolbar button handlers -----
+    dom.btnPrev.addEventListener('click', prevImage);
+    dom.btnNext.addEventListener('click', nextImage);
+    dom.btnZoomIn.addEventListener('click', () => setZoom(state.zoom + 0.15));
+    dom.btnZoomOut.addEventListener('click', () => setZoom(state.zoom - 0.15));
+    if (dom.btnZoomMode) dom.btnZoomMode.addEventListener('click', toggleZoomMode);
+    dom.btnReset.addEventListener('click', resetView);
+    dom.btnFit.addEventListener('click', resetView);
+
+    // ----- Keyboard shortcuts -----
+    document.addEventListener('keydown', (e) => {
+        // Ignore if typing in a search box
+        if (e.target.tagName === 'INPUT') return;
+        
+        switch (e.key.toLowerCase()) {
+            case 'arrowleft':  prevImage(); break;
+            case 'arrowright': nextImage(); break;
+            case '+': case '=': setZoom(state.zoom + 0.15); break;
+            case '-':           setZoom(state.zoom - 0.15); break;
+            case '0':           resetView(); break;
+            case 'z':           toggleZoomMode(); break;
+        }
+    });
+
+    // ----- Camera toggle is handled by hand_tracking.js -----
+    // (removed duplicate handlers — hand_tracking.js manages camera start/stop)
+
+    // ================================================================
+    //  INIT
+    // ================================================================
+    loadPatients();
+})();
+</script>
+
+<!-- MediaPipe CDN — Hands model, Camera utilities, Drawing utilities -->
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+
+<!-- AirScope modules -->
+<script src="/static/js/hand_tracking.js"></script>
+<script src="/static/js/voice.js"></script>
+
+</body>
+</html>
