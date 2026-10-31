@@ -378,8 +378,7 @@
     function showCursor(x, y, clicking) {
         if (!dom.gestureCursor) return;
         dom.gestureCursor.style.display = 'block';
-        dom.gestureCursor.style.left = x + 'px';
-        dom.gestureCursor.style.top = y + 'px';
+        dom.gestureCursor.style.transform = `translate(${x}px, ${y}px) translate(-50%, -50%)`;
         dom.gestureCursor.classList.add('visible');
         dom.gestureCursor.classList.toggle('clicking', !!clicking);
     }
@@ -417,6 +416,8 @@
        ==================================================================
     */
     function logEvent(type, gesture, inControl, latencyMs, details) {
+        if (gesture === 'cursor_move') return;
+
         const now = Date.now();
         const key = type + ':' + gesture;
         if (state.lastLogTime[key] && (now - state.lastLogTime[key]) < CONFIG.LOG_DEBOUNCE_MS) {
@@ -808,7 +809,7 @@
 
         hands.setOptions({
             maxNumHands: CONFIG.MAX_HANDS,
-            modelComplexity: 1,
+            modelComplexity: 0,
             minDetectionConfidence: CONFIG.MIN_DETECTION_CONFIDENCE,
             minTrackingConfidence: CONFIG.MIN_TRACKING_CONFIDENCE,
         });
@@ -822,9 +823,20 @@
         }
 
         if (dom.debugVideo) {
+            let isProcessing = false;
             const camera = new window.Camera(dom.debugVideo, {
                 onFrame: async () => {
-                    await hands.send({ image: dom.debugVideo });
+                    if (isProcessing) return;
+                    if (dom.debugVideo && dom.debugVideo.readyState >= 2 && !dom.debugVideo.paused) {
+                        isProcessing = true;
+                        try {
+                            await hands.send({ image: dom.debugVideo });
+                        } catch (err) {
+                            console.warn('[AirScope] MediaPipe frame skipped:', err);
+                        } finally {
+                            isProcessing = false;
+                        }
+                    }
                 },
                 width: CONFIG.CAMERA_WIDTH,
                 height: CONFIG.CAMERA_HEIGHT,

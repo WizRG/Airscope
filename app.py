@@ -29,21 +29,33 @@ os.makedirs(LOGS_DIR, exist_ok=True)
 # ---------------------------------------------------------------------------
 # Helper — read / write session log
 # ---------------------------------------------------------------------------
+_log_cache = None
+
 def _read_log():
-    """Read the session log JSON file. Returns a list of event dicts."""
+    """Read the session log JSON file with in-memory caching."""
+    global _log_cache
+    if _log_cache is not None:
+        return _log_cache
     if not os.path.exists(SESSION_LOG):
-        return []
+        _log_cache = []
+        return _log_cache
     try:
         with open(SESSION_LOG, 'r') as f:
-            return json.load(f)
+            _log_cache = json.load(f)
     except (json.JSONDecodeError, IOError):
-        return []
+        _log_cache = []
+    return _log_cache
 
 
 def _write_log(events):
-    """Write the full event list back to disk."""
-    with open(SESSION_LOG, 'w') as f:
-        json.dump(events, f, indent=2)
+    """Write the full event list back to disk and update memory cache."""
+    global _log_cache
+    _log_cache = events
+    try:
+        with open(SESSION_LOG, 'w') as f:
+            json.dump(events, f, indent=2)
+    except IOError:
+        pass
 
 
 # ---------------------------------------------------------------------------
@@ -236,7 +248,4 @@ def get_metrics():
 # Entry point
 # ---------------------------------------------------------------------------
 if __name__ == '__main__':
-    print("\n  🫁  AirScope — Medical Image Viewer")
-    print("  ───────────────────────────────────")
-    print("  Open http://127.0.0.1:5050 in your browser\n")
-    app.run(debug=True, host='0.0.0.0', port=5050)
+    app.run(debug=True, host='0.0.0.0', port=5000)
